@@ -8,6 +8,13 @@ from agents.local_coder import agenerate_ui_component
 from agents.orchestrator import BackendContract, UIContract, WebSocketEventSpec
 
 
+_STRING_OR_COMMENT_RE = re.compile(
+    r"(?P<str>'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`)"
+    r"|(?P<comment>//[^\n]*|/\*.*?\*/)",
+    re.DOTALL,
+)
+
+
 def _verify_tsx_structure(tsx_source: str, component_name: str) -> None:
     """Validate TypeScript + JSX structural integrity, balanced delimiters, and typed props."""
     assert component_name in tsx_source, f"Missing component `{component_name}` in generated TSX"
@@ -17,12 +24,33 @@ def _verify_tsx_structure(tsx_source: str, component_name: str) -> None:
     assert "export " in tsx_source, "Expected module export in TSX component"
     assert re.search(r"<[A-Za-z][^>]*>", tsx_source), "Expected JSX elements in TSX output"
 
-    # Strip strings & comments lightly before checking balanced braces/parens
-    scrubbed = re.sub(r"//[^\n]*", "", tsx_source)
-    scrubbed = re.sub(r"/\*.*?\*/", "", scrubbed, flags=re.DOTALL)
-    scrubbed = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", '""', scrubbed)
+    # Single-pass string-aware scrub: replace quoted literals first so `//` inside URLs (e.g. "ws://...") isn't stripped
+    scrubbed = _STRING_OR_COMMENT_RE.sub(lambda m: '""' if m.group("str") else "", tsx_source)
     assert scrubbed.count("{") == scrubbed.count("}"), "Unbalanced curly braces `{}` in generated TSX"
     assert scrubbed.count("(") == scrubbed.count(")"), "Unbalanced parentheses `()` in generated TSX"
+
+
+def test_verify_tsx_structure_preserves_quoted_websocket_urls() -> None:
+    """Issue #9: Verify literal `ws://...` URLs inside strings don't get truncated by comment removal."""
+    valid_tsx = """
+    import React, { useEffect } from "react";
+
+    export interface OrderStatusBadgeProps {
+      symbol: string;
+    }
+
+    // Real comment containing an unbalanced paren ( and brace { that must be ignored
+    export const OrderStatusBadge: React.FC<OrderStatusBadgeProps> = ({ symbol }) => {
+      useEffect(() => {
+        /* Block comment with unbalanced ( */
+        const ws = new WebSocket("ws://localhost:8000/ws/orders");
+        const fallback = 'https://example.com/api/orders';
+        return () => ws.close();
+      }, []);
+      return <span className="px-2 py-1">{symbol}</span>;
+    };
+    """
+    _verify_tsx_structure(valid_tsx, "OrderStatusBadge")
 
 
 async def test_ui_worker_tsx_generation_and_contract_sync() -> None:

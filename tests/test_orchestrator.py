@@ -201,6 +201,19 @@ async def test_chunked_execution_and_architect_review_packet() -> None:
     )
     assert [c["domain"] for c in res_gate_closed["chunks"]] == ["BACKEND"]
 
+    # Issue #14: Explicit domain="VISION" with images must open the Vision Gate even on a backend-only contract
+    res_explicit_vision = await universal_orchestrator(
+        prompt="Inspect attached architecture/UI diagram before implementing backend endpoint",
+        domain="VISION",
+        contract_json=json.dumps(backend_only_contract),
+        images=["explicit_vision_image_payload"],
+        config=config,
+        backend=stub,
+    )
+    assert [c["domain"] for c in res_explicit_vision["chunks"]] == ["VISION", "BACKEND"]
+    assert res_explicit_vision["chunks"][0]["chunk_id"] == "gate_00_vision"
+    assert res_explicit_vision["chunks"][0]["worker_model"] == config.workers.vision.model_id
+
     huge_10k_token_prompt = ("Implement module section with validation rules.\n" * 650)
     for dom in ("BACKEND", "UI", "ML", "HYBRID", "GENERAL_CODE"):
         rolling = slice_prompt_into_rolling_chunks(

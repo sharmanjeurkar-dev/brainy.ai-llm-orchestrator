@@ -124,10 +124,16 @@ async def universal_orchestrator(
         is_live_ollama = isinstance(resolved_backend, OllamaWorkerBackend)
 
         # 2. Conditional Vision Gate runs ONCE *before* draining the coder queue (0 ms overhead when closed!)
+        # Preserve an explicit VISION / UI_AUDIT request even when a contract only contains backend/ml tracks.
+        gate_domain = (
+            explicit_decision
+            if explicit_decision and explicit_decision.strip().upper() in {"VISION", "UI_AUDIT"}
+            else effective_domain
+        )
         vision_gate_open = should_open_vision_gate(
             has_images=bool(images),
             ui_contract=validated_contract.ui_contract,
-            domain=effective_domain,
+            domain=gate_domain,
         )
         if vision_gate_open:
             vision_worker_cfg = resolved_config.workers.vision

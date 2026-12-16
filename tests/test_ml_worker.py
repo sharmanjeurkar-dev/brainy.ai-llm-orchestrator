@@ -7,10 +7,44 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 
+import agents.local_coder as local_coder
 from agents.local_coder import agenerate_ml_component
 from agents.orchestrator import MLContract
+
+
+async def test_ml_worker_preflight_reports_missing_optional_ml_extra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #8: Missing optional `ml` extra fails fast before GPU generation and can be bypassed with validate_runtime=False."""
+    contract = MLContract(
+        language="python",
+        framework="pytorch_lightning",
+        target_file="ml/volatility_net.py",
+        model_class_name="TemporalVolatilityNet",
+        input_shape=(32, 10, 16),
+        output_shape=(32, 1),
+    )
+
+    coder_called = False
+
+    async def fake_invoke(*args, **kwargs) -> str:
+        nonlocal coder_called
+        coder_called = True
+        return "class TemporalVolatilityNet:\n    pass\n"
+
+    monkeypatch.setattr(local_coder, "_invoke_local_coder", fake_invoke)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name in {"torch", "lightning"} else object())
+
+    with pytest.raises(RuntimeError, match=r"pip install -e '\.\[ml\]'"):
+        await agenerate_ml_component(contract, validate_runtime=True)
+    assert coder_called is False, "Preflight check must fail before invoking the local GPU coder"
+
+    code = await agenerate_ml_component(contract, validate_runtime=False)
+    assert coder_called is True
+    assert "TemporalVolatilityNet" in code
 
 
 async def test_ml_worker_pytorch_lightning_execution(tmp_path: Path) -> None:

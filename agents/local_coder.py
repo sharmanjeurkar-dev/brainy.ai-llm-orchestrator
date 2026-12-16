@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import re
 from typing import Any
 
@@ -192,19 +193,45 @@ def build_ml_worker_prompt(contract: MLContract) -> tuple[str, str]:
     return sys_prompt, user_prompt
 
 
+def _missing_ml_runtime_packages(contract: MLContract) -> list[str]:
+    """Return missing optional ML packages required for CPU dry-run validation of a Torch/Lightning contract."""
+    if contract.language.lower() != "python":
+        return []
+    fw_lower = contract.framework.lower()
+    required: list[str] = []
+    if any(k in fw_lower for k in ("torch", "lightning")):
+        required.append("torch")
+    if "lightning" in fw_lower:
+        required.append("lightning")
+    return [pkg for pkg in required if importlib.util.find_spec(pkg) is None]
+
+
 async def agenerate_ml_component(
     contract: MLContract,
     *,
+    validate_runtime: bool = True,
     config: OrchestratorConfig | None = None,
 ) -> str:
     """Asynchronously generate ML model/pipeline code adhering strictly to `MLContract`."""
+    should_validate_torch = (
+        validate_runtime
+        and contract.language.lower() == "python"
+        and any(k in contract.framework.lower() for k in ("torch", "lightning"))
+    )
+    if should_validate_torch:
+        missing = _missing_ml_runtime_packages(contract)
+        if missing:
+            raise RuntimeError(
+                f"Missing optional ML runtime package(s) {missing} required to validate "
+                f"'{contract.framework}' contracts. Install them via `pip install -e '.[ml]'` "
+                "or pass `validate_runtime=False` to skip CPU dry-run validation."
+            )
+
     sys_p, usr_p = build_ml_worker_prompt(contract)
     code = await _invoke_local_coder(sys_p, usr_p, config=config)
 
     # Lightweight CPU shape & training_step self-verification loop (up to 2 auto-repairs)
-    if contract.language.lower() == "python" and any(
-        k in contract.framework.lower() for k in ("torch", "lightning")
-    ):
+    if should_validate_torch:
         import torch
 
         concrete_in = tuple(4 if isinstance(d, str) else int(d) for d in contract.input_shape)

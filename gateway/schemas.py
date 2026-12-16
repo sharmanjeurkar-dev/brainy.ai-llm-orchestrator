@@ -28,6 +28,7 @@ class HardwareConfig(BaseModel):
     kv_cache_safety_reserve_gb: float = Field(ge=0.5)
     max_loaded_models: int = Field(ge=1)
     max_cpu_threads: int = Field(default=4, ge=1, le=6)
+    model_swap_settle_seconds: float = Field(default=1.2, ge=0.1, le=10.0)
     ollama_base_url: str = Field(pattern=r"^https?://.+")
 
     @model_validator(mode="after")

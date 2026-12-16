@@ -1,0 +1,62 @@
+"""Milestone 4 (Task 4.4) verification: Vision Worker (`qwen3-vl:8b`) mockup parsing & Conditional Vision Gate."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+from PIL import Image, ImageDraw
+
+from agents.orchestrator import UIContract
+from agents.vision_agent import aparse_mockup, should_open_vision_gate
+from gateway.schemas import load_orchestrator_config
+
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+SAMPLE_CARD_PATH = ASSETS_DIR / "sample_card.png"
+
+
+def _ensure_sample_card_asset() -> Path:
+    """Create a deterministic rounded trading status card mockup image (`tests/assets/sample_card.png`)."""
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (420, 240), color=(241, 245, 249))
+    draw = ImageDraw.Draw(img)
+
+    # Dark slate rounded card container (#0f172a) with emerald status pill & action button
+    draw.rounded_rectangle((24, 24, 396, 216), radius=18, fill=(15, 23, 42), outline=(51, 65, 85), width=2)
+    draw.rounded_rectangle((48, 48, 168, 82), radius=12, fill=(16, 185, 129))
+    draw.text((62, 58), "LIVE FEED", fill=(255, 255, 255))
+    draw.text((48, 104), "BTC-USD  $98,420.50", fill=(248, 250, 252))
+    draw.rounded_rectangle((48, 152, 210, 192), radius=10, fill=(59, 130, 246))
+    draw.text((76, 165), "Acknowledge", fill=(255, 255, 255))
+
+    img.save(SAMPLE_CARD_PATH, format="PNG")
+    return SAMPLE_CARD_PATH
+
+
+async def test_mockup_parsing() -> None:
+    """Verify Conditional Vision Gate rules and live `qwen3-vl:8b` mockup extraction + VRAM release."""
+    ui_contract = UIContract(component_name="TradeCard")
+
+    # 1. Verify Conditional Vision Gate logic
+    assert should_open_vision_gate(has_images=False, ui_contract=ui_contract, domain="UI") is False
+    assert should_open_vision_gate(has_images=True, ui_contract=None, domain="BACKEND") is False
+    assert should_open_vision_gate(has_images=True, ui_contract=ui_contract, domain="UI") is True
+    assert should_open_vision_gate(has_images=True, ui_contract=None, domain="VISION") is True
+
+    # 2. Parse real sample card image on `qwen3-vl:8b` and verify structured VisualSpec + automatic VRAM release
+    card_path = _ensure_sample_card_asset()
+    assert card_path.is_file()
+
+    spec = await aparse_mockup(card_path, release_after_parse=True)
+    assert spec.primary_bg_color.strip() != ""
+    assert spec.border_radius.strip() != ""
+    assert len(spec.components) >= 1
+
+    # Verify `qwen3-vl:8b` released GPU memory right after parsing so `qwen314b-32k:latest` can reclaim it cleanly
+    config = load_orchestrator_config()
+    async with httpx.AsyncClient(base_url=config.hardware.ollama_base_url, timeout=10.0) as client:
+        ps_resp = await client.get("/api/ps")
+        running_names = {m.get("name") for m in ps_resp.json().get("models", [])}
+    assert config.workers.vision.model_id not in running_names, (
+        "Vision worker should unload immediately after returning VisualSpec so Coder reclaims VRAM"
+    )

@@ -75,7 +75,6 @@ def test_contract_generation() -> None:
     """Task 3.1: Verify Antigravity contract validation, cross-domain sync, and polyglot stack support."""
     prompt = "Create live trading order feed with WebSocket and status badge"
 
-    # 1. Validate contract passed down from Antigravity host
     fenced_contract = "```json\n" + json.dumps(_sample_order_feed_contract_dict()) + "\n```"
     contract = generate_contract(prompt, contract_payload=fenced_contract)
     assert contract.backend_contract is not None
@@ -85,19 +84,16 @@ def test_contract_generation() -> None:
     assert "/ws/orders" in be_ws_paths
     assert any(url.endswith("/ws/orders") for url in contract.ui_contract.websocket_urls)
 
-    # 2. Mismatched WebSocket URL between backend and UI must be rejected automatically
     bad_ws_url = copy.deepcopy(_sample_order_feed_contract_dict())
     bad_ws_url["ui_contract"]["websocket_urls"] = ["ws://localhost:8000/ws/wrong_channel"]
     with pytest.raises(ValidationError, match="Contract mismatch: ui_contract WebSocket URL"):
         generate_contract(prompt, contract_payload=bad_ws_url)
 
-    # 3. Mismatched event listener name between backend and UI must be rejected automatically
     bad_event = copy.deepcopy(_sample_order_feed_contract_dict())
     bad_event["ui_contract"]["event_listeners"] = ["trade_event"]
     with pytest.raises(ValidationError, match="Contract mismatch: ui_contract listens for event"):
         generate_contract(prompt, contract_payload=bad_event)
 
-    # 4. Verify ANY stack / ML model / language works (Spring Boot + XGBoost + Flutter + Rust)
     polyglot = generate_contract(
         "Enterprise polyglot system",
         contract_payload={
@@ -137,7 +133,6 @@ def test_contract_generation() -> None:
     assert polyglot.ui_contract is not None and polyglot.ui_contract.framework == "Flutter"
     assert polyglot.general_coding_contract is not None and polyglot.general_coding_contract.language == "rust"
 
-    # 5. Verify elastic context sizing & chunk isolation
     config = load_orchestrator_config()
     small_req = ChatCompletionRequest(
         model=config.workers.coder.model_id,
@@ -172,7 +167,53 @@ async def test_chunked_execution_and_architect_review_packet() -> None:
     assert len(res["chunks"]) == 2
     assert res["review_packet"]["requires_architect_review"] is True
 
-    # Verify 10K+ token prompt flows continuously task-by-task inside 4096-token buckets across ALL domains
+    # Verify Vision Gate runs BEFORE pure coder queue when UIContract + images are attached,
+    # and stays CLOSED when images are attached to a non-UI Backend-only contract!
+    res_with_vision = await universal_orchestrator(
+        prompt="Implement live trading order feed from mockup",
+        domain="HYBRID",
+        contract_json=contract_str,
+        images=["base64_mockup_payload"],
+        config=config,
+        backend=stub,
+    )
+    assert [c["domain"] for c in res_with_vision["chunks"]] == ["VISION", "BACKEND", "UI"]
+    assert res_with_vision["chunks"][0]["chunk_id"] == "gate_00_vision"
+    assert res_with_vision["chunks"][0]["worker_model"] == config.workers.vision.model_id
+    assert all(c["worker_model"] == config.workers.coder.model_id for c in res_with_vision["chunks"][1:])
+
+    backend_only_contract = {
+        "system_architecture": {"overview": "Backend only REST service."},
+        "backend_contract": {
+            "language": "python",
+            "framework": "FastAPI",
+            "target_file": "backend/api.py",
+            "endpoints": [{"method": "GET", "path": "/health"}],
+        },
+    }
+    res_gate_closed = await universal_orchestrator(
+        prompt="Implement health endpoint",
+        domain="BACKEND",
+        contract_json=json.dumps(backend_only_contract),
+        images=["stray_image_ignored_for_backend"],
+        config=config,
+        backend=stub,
+    )
+    assert [c["domain"] for c in res_gate_closed["chunks"]] == ["BACKEND"]
+
+    # Issue #14: Explicit domain="VISION" with images must open the Vision Gate even on a backend-only contract
+    res_explicit_vision = await universal_orchestrator(
+        prompt="Inspect attached architecture/UI diagram before implementing backend endpoint",
+        domain="VISION",
+        contract_json=json.dumps(backend_only_contract),
+        images=["explicit_vision_image_payload"],
+        config=config,
+        backend=stub,
+    )
+    assert [c["domain"] for c in res_explicit_vision["chunks"]] == ["VISION", "BACKEND"]
+    assert res_explicit_vision["chunks"][0]["chunk_id"] == "gate_00_vision"
+    assert res_explicit_vision["chunks"][0]["worker_model"] == config.workers.vision.model_id
+
     huge_10k_token_prompt = ("Implement module section with validation rules.\n" * 650)
     for dom in ("BACKEND", "UI", "ML", "HYBRID", "GENERAL_CODE"):
         rolling = slice_prompt_into_rolling_chunks(
@@ -256,10 +297,8 @@ def test_domain_classification(
     assert routing.requires_vision is expected_vision
     assert routing.worker_model == expected_worker
 
-    # Verify classification schema builder works for any prompt
     cls_prompt = build_antigravity_classification_prompt(prompt, files=files)
     assert prompt in cls_prompt
 
-    # Verify calling without an Antigravity decision refuses to guess locally
     with pytest.raises(ValueError, match="Antigravity is the sole Decision-Maker"):
         classify_intent(prompt)

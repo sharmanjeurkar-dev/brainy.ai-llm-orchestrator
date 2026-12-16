@@ -3,7 +3,7 @@
 Architecture Note:
     Antigravity itself (using whichever Gemini model is active in the user's Antigravity session) is the
     SOLE Architect and Decision-Maker. Python never calls external cloud API keys and never uses regex or
-    local Ollama models to guess intents: Antigravity authors `GeminiIntentDecision` and `SystemContract`
+    local Ollama models to guess intents: Antigravity authors `AntigravityIntentDecision` and `SystemContract`
     directly and passes them into these validators and chunkers.
 """
 
@@ -194,6 +194,14 @@ class UIContract(BaseModel):
     api_endpoints: list[str] = Field(default_factory=list)
     websocket_urls: list[str] = Field(default_factory=list)
     event_listeners: list[str] = Field(default_factory=list)
+    animations: list[str] = Field(
+        default_factory=list,
+        description="Optional CSS keyframes, spring transitions, hover/active micro-interactions.",
+    )
+    audio_cues: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional event -> Web Audio synth / sound effect triggers (e.g., {'order_filled': 'chime_880hz'}).",
+    )
 
 
 class GeneralCodingContract(BaseModel):

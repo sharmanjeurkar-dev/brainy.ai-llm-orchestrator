@@ -47,6 +47,46 @@ async def test_ml_worker_preflight_reports_missing_optional_ml_extra(
     assert "TemporalVolatilityNet" in code
 
 
+async def test_ml_worker_validates_final_repair_and_raises_on_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #5: Every repair candidate (including the final one) must be validated; raise RuntimeError if all fail."""
+    contract = MLContract(
+        language="python",
+        framework="pytorch",
+        target_file="ml/tiny_net.py",
+        model_class_name="TinyNet",
+        input_shape=(4, 8),
+        output_shape=(4, 1),
+    )
+
+    bad_code = "import torch, torch.nn as nn\nclass TinyNet(nn.Module):\n    def forward(self, x):\n        assert x.ndim == 2\n        return torch.zeros(x.shape[0], 99)\n"
+    good_code = "import torch, torch.nn as nn\nclass TinyNet(nn.Module):\n    def forward(self, x):\n        assert x.ndim == 2\n        return torch.zeros(x.shape[0], 1)\n"
+
+    # Case 1: Initial + repair 1 fail, final repair 2 succeeds -> validated and returned
+    seq_pass_on_final = iter([bad_code, bad_code, good_code])
+
+    async def fake_pass_final(*args, **kwargs) -> str:
+        return next(seq_pass_on_final)
+
+    monkeypatch.setattr(local_coder, "_invoke_local_coder", fake_pass_final)
+    validated_code = await agenerate_ml_component(contract)
+    assert validated_code == good_code
+
+    # Case 2: All 3 candidates (initial + 2 repairs) fail -> must raise RuntimeError, never return unchecked code
+    calls = 0
+
+    async def fake_always_bad(*args, **kwargs) -> str:
+        nonlocal calls
+        calls += 1
+        return bad_code
+
+    monkeypatch.setattr(local_coder, "_invoke_local_coder", fake_always_bad)
+    with pytest.raises(RuntimeError, match="failed CPU validation after 2 repair attempt"):
+        await agenerate_ml_component(contract)
+    assert calls == 3
+
+
 async def test_ml_worker_pytorch_lightning_execution(tmp_path: Path) -> None:
     """Generate a PyTorch Lightning module on `qwen314b-32k:latest` and run a real (32, 10, 16) tensor pass on CPU."""
     contract = MLContract(

@@ -230,7 +230,8 @@ async def agenerate_ml_component(
     sys_p, usr_p = build_ml_worker_prompt(contract)
     code = await _invoke_local_coder(sys_p, usr_p, config=config)
 
-    # Lightweight CPU shape & training_step self-verification loop (up to 2 auto-repairs)
+    # Lightweight CPU shape & training_step self-verification loop:
+    # Validates EVERY candidate including the final repair, raising RuntimeError if exhausted.
     if should_validate_torch:
         import torch
 
@@ -239,7 +240,8 @@ async def agenerate_ml_component(
         if concrete_out[0] != concrete_in[0]:
             concrete_out = (concrete_in[0], *concrete_out[1:])
 
-        for _attempt in range(2):
+        max_repairs = 2
+        for attempt in range(max_repairs + 1):
             try:
                 assert "assert" in code, "Missing explicit `assert` tensor shape check in `forward`"
                 ns: dict[str, Any] = {}
@@ -257,8 +259,13 @@ async def agenerate_ml_component(
                     assert isinstance(step_loss, torch.Tensor) and step_loss.ndim == 0, (
                         "training_step must return a 0-dim scalar Tensor"
                     )
-                break
+                return code
             except Exception as err:  # noqa: BLE001
+                if attempt == max_repairs:
+                    raise RuntimeError(
+                        f"ML component '{contract.model_class_name}' failed CPU validation "
+                        f"after {max_repairs} repair attempt(s): {type(err).__name__}: {err}"
+                    ) from err
                 repair_prompt = (
                     f"{usr_p}\n\nPREVIOUS ATTEMPT FAILED CPU EXECUTION CHECK:\n{type(err).__name__}: {err}\n"
                     f"Fix `{contract.model_class_name}` (do NOT put LSTM/GRU inside nn.Sequential; keep explicit `assert` shape check) "

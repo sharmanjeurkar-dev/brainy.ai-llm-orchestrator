@@ -135,3 +135,34 @@ async def test_aparse_mockup_unloads_in_finally_without_masking_parse_error(
             transport=httpx.MockTransport(handler),
         )
     assert unload_called is True, "Vision unload must still be attempted in `finally` when JSON parsing fails"
+
+
+async def test_aparse_mockup_propagates_unload_error_after_successful_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When parsing succeeds, a failed VRAM unload must propagate instead of silently succeeding."""
+    import agents.vision_agent as vision_mod
+
+    config = load_orchestrator_config()
+    card_path = _ensure_sample_card_asset()
+    monkeypatch.setattr(vision_mod.asyncio, "sleep", lambda _: _noop_coro())
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if req.url.path == "/api/chat":
+            return httpx.Response(
+                200,
+                json={"message": {"content": '{"layout_type": "flex", "primary_bg_color": "#0F172A"}'}},
+            )
+        if req.url.path == "/api/generate":
+            return httpx.Response(500, json={"error": "unload failed"})
+        raise AssertionError(f"Unexpected path: {req.url.path}")
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await aparse_mockup(
+            card_path,
+            release_after_parse=True,
+            config=config,
+            transport=httpx.MockTransport(handler),
+        )

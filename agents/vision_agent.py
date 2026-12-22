@@ -246,6 +246,7 @@ async def aparse_mockup(
         },
     }
 
+    had_error = False
     try:
         async with httpx.AsyncClient(
             base_url=resolved_config.hardware.ollama_base_url,
@@ -258,17 +259,24 @@ async def aparse_mockup(
             raw_content = str(msg_obj.get("content", "")).strip()
 
         return _coerce_visual_spec(raw_content)
+    except BaseException:
+        had_error = True
+        raise
     finally:
-        # Always release `qwen3-vl:8b` when requested without masking any upstream inference/parse error
+        # Always release `qwen3-vl:8b` when requested: preserve upstream errors when
+        # inference/parsing failed, but propagate unload failures when parsing succeeded.
         if release_after_parse:
-            try:
+            if had_error:
+                try:
+                    await async_unload_model(vision_worker.model_id, resolved_config, transport=transport)
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "Best-effort unload of '%s' failed during cleanup",
+                        vision_worker.model_id,
+                        exc_info=True,
+                    )
+            else:
                 await async_unload_model(vision_worker.model_id, resolved_config, transport=transport)
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "Best-effort unload of '%s' failed during cleanup",
-                    vision_worker.model_id,
-                    exc_info=True,
-                )
 
 
 def parse_mockup(

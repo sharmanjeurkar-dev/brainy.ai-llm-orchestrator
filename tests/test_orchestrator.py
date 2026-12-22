@@ -290,6 +290,14 @@ async def test_chunked_execution_and_architect_review_packet() -> None:
             False,
             "qwen314b-32k:latest",
         ),
+        (
+            "Create a dashboard card from fenced JSON decision",
+            None,
+            '```json\n{"domain": "UI", "active_tracks": ["UI"], "requires_vision": true}\n```',
+            "UI",
+            True,
+            "qwen314b-32k:latest",
+        ),
     ],
 )
 def test_domain_classification(

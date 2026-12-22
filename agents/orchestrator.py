@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -29,6 +29,7 @@ DomainCategory = Literal[
     "SYSTEM_DESIGN",
     "HYBRID",
 ]
+VALID_DOMAIN_CATEGORIES: frozenset[str] = frozenset(get_args(DomainCategory))
 
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"})
 _SIGNATURE_LINE_RE = re.compile(
@@ -641,9 +642,13 @@ def classify_intent(
             vision_model=vision_id if has_image_file else None,
         )
 
-    # 2. Direct domain/JSON decision passed down by Antigravity
+    # 2. Direct domain/JSON decision passed down by Antigravity (explicitly recognize domain literals;
+    # route all other strings, including markdown-fenced JSON, through `_extract_json_payload`)
     if antigravity_decision is not None:
-        if isinstance(antigravity_decision, str) and not antigravity_decision.strip().startswith("{"):
+        if (
+            isinstance(antigravity_decision, str)
+            and antigravity_decision.strip().upper() in VALID_DOMAIN_CATEGORIES
+        ):
             norm = antigravity_decision.strip().upper()
             decision_obj = AntigravityIntentDecision(
                 domain=norm,  # type: ignore[arg-type]

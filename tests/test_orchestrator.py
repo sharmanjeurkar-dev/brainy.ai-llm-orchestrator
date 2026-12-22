@@ -214,6 +214,19 @@ async def test_chunked_execution_and_architect_review_packet() -> None:
     assert res_explicit_vision["chunks"][0]["chunk_id"] == "gate_00_vision"
     assert res_explicit_vision["chunks"][0]["worker_model"] == config.workers.vision.model_id
 
+    # Issue #11: SYSTEM_DESIGN must short-circuit back to Antigravity with ZERO local worker calls
+    fresh_stub = StubWorkerBackend()
+    res_sys_design = await universal_orchestrator(
+        prompt="Design a distributed event-driven trading architecture",
+        domain="SYSTEM_DESIGN",
+        config=config,
+        backend=fresh_stub,
+    )
+    assert res_sys_design["status"] == "architect_owned"
+    assert res_sys_design["worker_model"] == "antigravity-gemini-architect"
+    assert res_sys_design["tasks_executed"] == 0
+    assert fresh_stub.last_worker is None, "Local worker must never be invoked for SYSTEM_DESIGN"
+
     huge_10k_token_prompt = ("Implement module section with validation rules.\n" * 650)
     for dom in ("BACKEND", "UI", "ML", "HYBRID", "GENERAL_CODE"):
         rolling = slice_prompt_into_rolling_chunks(

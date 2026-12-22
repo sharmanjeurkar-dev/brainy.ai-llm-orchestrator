@@ -105,6 +105,23 @@ async def universal_orchestrator(
     )
     effective_domain: DomainCategory = routing.domain
 
+    # Issue #11: SYSTEM_DESIGN is owned exclusively by the Antigravity Architect — never execute on local workers
+    if effective_domain == "SYSTEM_DESIGN" and validated_contract is None:
+        return {
+            "status": "architect_owned",
+            "origin_id": "antigravity",
+            "domain": "SYSTEM_DESIGN",
+            "worker_model": routing.worker_model,
+            "contract_validated": False,
+            "tasks_executed": 0,
+            "content": (
+                "SYSTEM_DESIGN is owned exclusively by the Antigravity Architect. "
+                "Author a validated SystemContract before dispatching implementation chunks to local workers."
+            ),
+            "target_files": [],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        }
+
     # Path A: Multi-chunk Contract Execution — Gate First, Pure Coder Queue Second
     if validated_contract is not None:
         # 1. Queue ONLY pure coder chunks upfront so pending code work is safely buffered without Vision mixed in

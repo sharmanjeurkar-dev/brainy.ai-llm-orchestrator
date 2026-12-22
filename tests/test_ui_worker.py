@@ -9,7 +9,7 @@ from agents.orchestrator import BackendContract, UIContract, WebSocketEventSpec
 
 
 _STRING_OR_COMMENT_RE = re.compile(
-    r"(?P<str>'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`)"
+    r"(?P<str>'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`)"
     r"|(?P<comment>//[^\n]*|/\*.*?\*/)",
     re.DOTALL,
 )
@@ -47,8 +47,9 @@ def test_verify_tsx_structure_preserves_quoted_websocket_urls() -> None:
         const fallback = 'https://example.com/api/orders';
         return () => ws.close();
       }, []);
-      return <span className="px-2 py-1">{symbol}</span>;
+      return <span className="px-2 py-1">You're viewing {symbol}</span>;
     };
+    // It's fine to have an apostrophe in a trailing comment
     """
     _verify_tsx_structure(valid_tsx, "OrderStatusBadge")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from collections import deque
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from gateway.schemas import (
 )
 from gateway.server import OllamaWorkerBackend, WorkerBackend
 
+logger = logging.getLogger(__name__)
 MCP_PROTOCOL_VERSION = "2024-11-05"
 
 UNIVERSAL_ORCHESTRATOR_TOOL_SCHEMA: dict[str, Any] = {
@@ -172,15 +174,31 @@ async def universal_orchestrator(
                 max_tokens=1024,
                 target_files=["vision_spec.json"],
             )
+            vision_had_error = False
             try:
                 vision_res = await resolved_backend.chat(vision_worker_cfg, vision_req)
                 total_prompt_tokens += vision_res.prompt_tokens
                 total_completion_tokens += vision_res.completion_tokens
                 extracted_visual_json = normalize_visual_gate_output(vision_res.content)
+            except BaseException:
+                vision_had_error = True
+                raise
             finally:
-                # Always release Vision VRAM + wait settle interval BEFORE coder queue starts
+                # Always release Vision VRAM + wait settle interval BEFORE coder queue starts.
+                # Preserve the original extraction error if cleanup also fails, but propagate
+                # unload failures when extraction succeeded so the coder queue never overlaps VRAM.
                 if is_live_ollama:
-                    await async_unload_model(vision_worker_cfg.model_id, resolved_config)
+                    if vision_had_error:
+                        try:
+                            await async_unload_model(vision_worker_cfg.model_id, resolved_config)
+                        except Exception:  # noqa: BLE001
+                            logger.warning(
+                                "Best-effort unload of '%s' failed during Vision Gate cleanup",
+                                vision_worker_cfg.model_id,
+                                exc_info=True,
+                            )
+                    else:
+                        await async_unload_model(vision_worker_cfg.model_id, resolved_config)
 
             chunk_outputs.append(
                 {

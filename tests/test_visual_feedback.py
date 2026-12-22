@@ -101,3 +101,37 @@ async def test_handoff_checks_http_status_and_eviction_deadline(
 
 async def _noop_coro() -> None:
     return None
+
+
+async def test_aparse_mockup_unloads_in_finally_without_masking_parse_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #7: Even if vision JSON parsing fails and cleanup throws, unload runs and original JSONDecodeError propagates."""
+    import json
+    import agents.vision_agent as vision_mod
+
+    config = load_orchestrator_config()
+    card_path = _ensure_sample_card_asset()
+    monkeypatch.setattr(vision_mod.asyncio, "sleep", lambda _: _noop_coro())
+
+    unload_called = False
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal unload_called
+        if req.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if req.url.path == "/api/chat":
+            return httpx.Response(200, json={"message": {"content": "NOT VALID JSON {"}})
+        if req.url.path == "/api/generate":
+            unload_called = True
+            return httpx.Response(500, json={"error": "cleanup failed"})
+        raise AssertionError(f"Unexpected path: {req.url.path}")
+
+    with pytest.raises(json.JSONDecodeError):
+        await aparse_mockup(
+            card_path,
+            release_after_parse=True,
+            config=config,
+            transport=httpx.MockTransport(handler),
+        )
+    assert unload_called is True, "Vision unload must still be attempted in `finally` when JSON parsing fails"

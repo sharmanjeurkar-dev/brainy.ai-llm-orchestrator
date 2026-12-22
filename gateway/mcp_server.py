@@ -18,7 +18,12 @@ from agents.orchestrator import (
     parse_and_validate_contract,
     slice_prompt_into_rolling_chunks,
 )
-from agents.vision_agent import async_handoff_gpu_model, async_unload_model, should_open_vision_gate
+from agents.vision_agent import (
+    async_handoff_gpu_model,
+    async_unload_model,
+    normalize_visual_gate_output,
+    should_open_vision_gate,
+)
 from gateway.router import extract_workspace_files, resolve_worker_model
 from gateway.schemas import (
     ChatCompletionRequest,
@@ -167,14 +172,15 @@ async def universal_orchestrator(
                 max_tokens=1024,
                 target_files=["vision_spec.json"],
             )
-            vision_res = await resolved_backend.chat(vision_worker_cfg, vision_req)
-            total_prompt_tokens += vision_res.prompt_tokens
-            total_completion_tokens += vision_res.completion_tokens
-            extracted_visual_json = vision_res.content.strip()
-
-            # Immediately release Vision VRAM + wait settle interval BEFORE coder queue starts
-            if is_live_ollama:
-                await async_unload_model(vision_worker_cfg.model_id, resolved_config)
+            try:
+                vision_res = await resolved_backend.chat(vision_worker_cfg, vision_req)
+                total_prompt_tokens += vision_res.prompt_tokens
+                total_completion_tokens += vision_res.completion_tokens
+                extracted_visual_json = normalize_visual_gate_output(vision_res.content)
+            finally:
+                # Always release Vision VRAM + wait settle interval BEFORE coder queue starts
+                if is_live_ollama:
+                    await async_unload_model(vision_worker_cfg.model_id, resolved_config)
 
             chunk_outputs.append(
                 {

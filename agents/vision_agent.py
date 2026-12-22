@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agents.orchestrator import UIContract
 from gateway.schemas import OrchestratorConfig, load_orchestrator_config
+
+logger = logging.getLogger(__name__)
 
 
 class ComponentNode(BaseModel):
@@ -182,13 +185,28 @@ def _coerce_visual_spec(raw_json_str: str) -> VisualSpec:
     return VisualSpec.model_validate(normalized)
 
 
+def normalize_visual_gate_output(raw_text: str) -> str:
+    """Validate Vision Gate output into bounded `VisualSpec` JSON so raw unvalidated prose never enters UI prompts."""
+    try:
+        return _coerce_visual_spec(raw_text).model_dump_json(indent=2)
+    except Exception:  # noqa: BLE001
+        bounded_note = raw_text.strip()[:300]
+        fallback = VisualSpec(
+            primary_bg_color="#0f172a",
+            border_radius="12px",
+            components=[ComponentNode(name="ExtractedView", role="container", styling_notes=bounded_note)],
+        )
+        return fallback.model_dump_json(indent=2)
+
+
 async def aparse_mockup(
     image_path: str | Path,
     *,
     release_after_parse: bool = True,
     config: OrchestratorConfig | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> VisualSpec:
-    """Parse a UI mockup/screenshot on `qwen3-vl:8b` and optionally release VRAM immediately for the Coder."""
+    """Parse a UI mockup/screenshot on `qwen3-vl:8b` and reliably release VRAM via `finally` when requested."""
     resolved_config = config or load_orchestrator_config()
     vision_worker = resolved_config.workers.vision
     path = Path(image_path)
@@ -198,7 +216,7 @@ async def aparse_mockup(
     encoded_img = base64.b64encode(path.read_bytes()).decode("ascii")
 
     # 1. Evict coder model cleanly if resident, waiting settle interval so 16 GB RAM never overlaps
-    await async_handoff_gpu_model(vision_worker.model_id, resolved_config)
+    await async_handoff_gpu_model(vision_worker.model_id, resolved_config, transport=transport)
 
     prompt = (
         "Inspect this UI mockup image and return ONLY a compact JSON object with these keys:\n"
@@ -228,21 +246,29 @@ async def aparse_mockup(
         },
     }
 
-    async with httpx.AsyncClient(
-        base_url=resolved_config.hardware.ollama_base_url, timeout=180.0
-    ) as client:
-        resp = await client.post("/api/chat", json=payload)
-        resp.raise_for_status()
-        msg_obj = resp.json().get("message") or {}
-        raw_content = str(msg_obj.get("content", "")).strip()
+    try:
+        async with httpx.AsyncClient(
+            base_url=resolved_config.hardware.ollama_base_url,
+            timeout=180.0,
+            transport=transport,
+        ) as client:
+            resp = await client.post("/api/chat", json=payload)
+            resp.raise_for_status()
+            msg_obj = resp.json().get("message") or {}
+            raw_content = str(msg_obj.get("content", "")).strip()
 
-    spec = _coerce_visual_spec(raw_content)
-
-    # Explicitly release `qwen3-vl:8b` + wait settle interval so `qwen314b-32k:latest` reclaims VRAM cleanly
-    if release_after_parse:
-        await async_unload_model(vision_worker.model_id, resolved_config)
-
-    return spec
+        return _coerce_visual_spec(raw_content)
+    finally:
+        # Always release `qwen3-vl:8b` when requested without masking any upstream inference/parse error
+        if release_after_parse:
+            try:
+                await async_unload_model(vision_worker.model_id, resolved_config, transport=transport)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Best-effort unload of '%s' failed during cleanup",
+                    vision_worker.model_id,
+                    exc_info=True,
+                )
 
 
 def parse_mockup(

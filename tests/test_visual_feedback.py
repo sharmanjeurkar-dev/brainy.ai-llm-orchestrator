@@ -5,10 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import httpx
+import pytest
 from PIL import Image, ImageDraw
 
 from agents.orchestrator import UIContract
-from agents.vision_agent import aparse_mockup, should_open_vision_gate
+from agents.vision_agent import (
+    aparse_mockup,
+    async_handoff_gpu_model,
+    async_unload_model,
+    should_open_vision_gate,
+)
 from gateway.schemas import load_orchestrator_config
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -60,3 +66,38 @@ async def test_mockup_parsing() -> None:
     assert config.workers.vision.model_id not in running_names, (
         "Vision worker should unload immediately after returning VisualSpec so Coder reclaims VRAM"
     )
+
+
+async def test_handoff_checks_http_status_and_eviction_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #6: Unload errors raise HTTPStatusError and unconfirmed VRAM eviction raises RuntimeError."""
+    import agents.vision_agent as vision_mod
+
+    config = load_orchestrator_config()
+    monkeypatch.setattr(vision_mod.asyncio, "sleep", lambda _: _noop_coro())
+
+    # 1. HTTP 500 on unload must raise HTTPStatusError
+    err_transport = httpx.MockTransport(
+        lambda req: httpx.Response(500, json={"error": "daemon busy"})
+        if req.url.path == "/api/generate"
+        else httpx.Response(200, json={"models": [{"name": "qwen314b-32k:latest"}]})
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await async_handoff_gpu_model("qwen3-vl:8b", config, transport=err_transport)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await async_unload_model("qwen3-vl:8b", config, transport=err_transport)
+
+    # 2. Outgoing model stuck in /api/ps past polling deadline must raise RuntimeError
+    stuck_transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, json={})
+        if req.url.path == "/api/generate"
+        else httpx.Response(200, json={"models": [{"name": "qwen314b-32k:latest"}]})
+    )
+    with pytest.raises(RuntimeError, match="Timed out waiting for Ollama to evict"):
+        await async_handoff_gpu_model("qwen3-vl:8b", config, transport=stuck_transport)
+
+
+async def _noop_coro() -> None:
+    return None

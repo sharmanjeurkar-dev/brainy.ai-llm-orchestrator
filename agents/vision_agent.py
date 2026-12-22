@@ -59,13 +59,15 @@ def should_open_vision_gate(
 async def async_handoff_gpu_model(
     target_model: str,
     config: OrchestratorConfig,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[str]:
-    """Unload any OTHER resident Ollama model and wait `model_swap_settle_seconds` so VRAM flushes cleanly."""
+    """Unload any OTHER resident Ollama model, verify HTTP status, and fail fast if eviction misses deadline."""
     base_url = config.hardware.ollama_base_url
     settle_s = config.hardware.model_swap_settle_seconds
     evicted: list[str] = []
 
-    async with httpx.AsyncClient(base_url=base_url, timeout=30.0) as client:
+    async with httpx.AsyncClient(base_url=base_url, timeout=30.0, transport=transport) as client:
         ps_resp = await client.get("/api/ps")
         ps_resp.raise_for_status()
         running = ps_resp.json().get("models", [])
@@ -73,34 +75,52 @@ async def async_handoff_gpu_model(
         for proc in running:
             proc_name = str(proc.get("name", ""))
             if proc_name and proc_name != target_model:
-                await client.post(
+                unload_resp = await client.post(
                     "/api/generate",
                     json={"model": proc_name, "prompt": "", "keep_alive": 0},
                 )
+                unload_resp.raise_for_status()
                 evicted.append(proc_name)
 
         if evicted:
             await asyncio.sleep(settle_s)
-            # Poll briefly to confirm outgoing model cleared Metal VRAM before next chunk runs
+            # Poll to confirm outgoing model cleared Metal VRAM before next worker starts
+            remaining: set[str] = set(evicted)
             for _ in range(6):
                 check = await client.get("/api/ps")
+                check.raise_for_status()
                 still_loaded = {
                     str(m.get("name", "")) for m in check.json().get("models", [])
                 }
-                if not (still_loaded & set(evicted)):
+                remaining = still_loaded & set(evicted)
+                if not remaining:
                     break
                 await asyncio.sleep(0.3)
+
+            if remaining:
+                raise RuntimeError(
+                    f"Timed out waiting for Ollama to evict {sorted(remaining)} from Metal VRAM "
+                    f"before loading '{target_model}'."
+                )
 
     return evicted
 
 
-async def async_unload_model(model_id: str, config: OrchestratorConfig) -> None:
-    """Explicitly release a transient model (such as `qwen3-vl:8b`) and wait the settle interval."""
-    async with httpx.AsyncClient(base_url=config.hardware.ollama_base_url, timeout=30.0) as client:
-        await client.post(
+async def async_unload_model(
+    model_id: str,
+    config: OrchestratorConfig,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> None:
+    """Explicitly release a transient model (such as `qwen3-vl:8b`), verify HTTP status, and wait settle interval."""
+    async with httpx.AsyncClient(
+        base_url=config.hardware.ollama_base_url, timeout=30.0, transport=transport
+    ) as client:
+        unload_resp = await client.post(
             "/api/generate",
             json={"model": model_id, "prompt": "", "keep_alive": 0},
         )
+        unload_resp.raise_for_status()
     await asyncio.sleep(config.hardware.model_swap_settle_seconds)
 
 

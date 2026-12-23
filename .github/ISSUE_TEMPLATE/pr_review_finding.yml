@@ -1,0 +1,45 @@
+name: CodeRabbit / PR Review Finding
+description: Track an automated or manual pull request review finding with root cause and proposed fix
+title: "[PR #<num> · <Severity>] <Short summary>"
+labels: ["pr-review"]
+body:
+  - type: input
+    id: source_pr
+    attributes:
+      label: Source Pull Request & File Location
+      description: Link to the PR, review comment, and `path/to/file.py:line`
+      placeholder: "PR #1 — `agents/local_coder.py:240`"
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - Major
+        - Security / Major
+        - Minor
+        - Advisory / Architecture
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Detailed Problem Description & System Impact
+      description: Explain what the current code does, why it fails or introduces risk, and how it affects the 16 GB Apple Silicon orchestrator.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Concrete implementation plan and code sketch to resolve the finding cleanly.
+    validations:
+      required: true
+  - type: input
+    id: verification
+    attributes:
+      label: Verification Command
+      placeholder: ".venv/bin/pytest tests/test_ml_worker.py -v"
+    validations:
+      required: false

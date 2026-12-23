@@ -11,6 +11,8 @@ hardware:
   max_loaded_models: 1
   # Hard CPU thread cap prevents Ollama from ever saturating all Super Cores or freezing macOS UI
   max_cpu_threads: 4
+  # Settle delay (seconds) after unloading Vision/Coder so Metal wired memory fully flushes without chunk leakage
+  model_swap_settle_seconds: 1.2
   ollama_base_url: "http://localhost:11434"
 
 architect:
@@ -37,7 +39,7 @@ workers:
     max_context: 16384
     think: false
     temperature: 0.2
-    keep_alive: "2m"
+    keep_alive: "6m"
 
   vision:
     model_id: "qwen3-vl:8b"
